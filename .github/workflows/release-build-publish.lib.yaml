@@ -23,34 +23,64 @@ on:
         description: 'semver version to build e.g. v0.0.0'
         type: string
         required: true
+      exporter-name:
+        description: 'basename prefix for release-candidate exporter binaries'
+        type: string
+        default: exporter
       release_type:
         description: '"release" or "release_candidate"'
         type: string
         required: true
 
-permissions:
-  contents: write
-  packages: write
-
 jobs:
   build-and-publish:
+    name: Publish ${{ inputs.release_type }} ${{ inputs.version }} from ${{ github.repository }}@${{ github.ref_name }} (${{ github.sha }}) to ${{ vars.REGISTRY_URL }}/crossplane
     runs-on: ubuntu-latest
+    environment: release
+    env:
+      VERSION: ${{ inputs.version }}
+      RELEASE_TYPE: ${{ inputs.release_type }}
+      EXPORTER_NAME: ${{ inputs.exporter-name }}
     steps:
-    - name: Print Version Number
-      run: echo "Building version ${{ inputs.version }} (${{ inputs.release_type }})"
+    - name: Validate release request
+      shell: bash
+      run: |
+        set -euo pipefail
+        case "$RELEASE_TYPE" in
+          release) caller=release.yaml ;;
+          release_candidate) caller=release-candidate.yaml ;;
+          *) echo "::error::Unknown release type"; exit 1 ;;
+        esac
+        if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF_TYPE" != branch || "$GITHUB_REF_PROTECTED" != true ||
+              "$GITHUB_WORKFLOW_REF" != "$GITHUB_REPOSITORY/.github/workflows/$caller@$GITHUB_REF" ]]; then
+          echo "::error::Expected a dispatch of $caller on an allowed release branch"
+          exit 1
+        fi
+        if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+          echo "::error::Expected a version such as v1.2.3"
+          exit 1
+        fi
+        if [[ ! "$EXPORTER_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]; then
+          echo "::error::Expected a filename prefix for the exporter binaries"
+          exit 1
+        fi
+        echo "Building $VERSION ($RELEASE_TYPE)"
 
-      # sets the version input as version tag
     - name: Tag head with version
       if: inputs.release_type == 'release'
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
       with:
         script: |
-          github.rest.git.createRef({
-            owner: context.repo.owner,
-            repo: context.repo.repo,
-            ref: 'refs/tags/${{ inputs.version }}',
-            sha: context.sha
-          })
+          const ref = 'tags/' + process.env.VERSION;
+          try {
+            await github.rest.git.createRef({ ...context.repo, ref: 'refs/' + ref, sha: context.sha });
+          } catch (error) {
+            if (error.status !== 422) throw error;
+            // A rerun may find the lightweight tag created by an earlier attempt.
+            const { data } = await github.rest.git.getRef({ ...context.repo, ref });
+            if (data.object.type !== 'commit' || data.object.sha !== context.sha) throw error;
+            core.info('Tag already points to the reviewed commit');
+          }
 
     - name: Setup Docker Buildx
       uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
@@ -60,6 +90,7 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
+        ref: ${{ github.sha }}
         submodules: true
 
     - name: Fetch History
@@ -75,8 +106,8 @@ jobs:
 
     - name: Build Images
       run: |
-        make build PLATFORM=linux_amd64 VERSION=${{ inputs.version }}
-        make build PLATFORM=linux_arm64 VERSION=${{ inputs.version }}
+        make build PLATFORM=linux_amd64 VERSION="$VERSION"
+        make build PLATFORM=linux_arm64 VERSION="$VERSION"
 
     - name: Login to Container Registry
       uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
@@ -86,7 +117,7 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
 
     - name: Publish Artifacts to DockerHub
-      run: make xpkg.release.publish VERSION=${{ inputs.version }}
+      run: make xpkg.release.publish VERSION="$VERSION"
       env:
         XPKG_REG_ORGS: ${{ vars.REGISTRY_URL }}/crossplane
 
@@ -113,14 +144,13 @@ jobs:
     - name: Build Exporter Binaries
       if: inputs.release_type == 'release_candidate' && steps.check_exporter.outputs.exists == 'true'
       run: |
-        VERSION=${{ inputs.version }}
-        for GOOS in linux darwin; do
-          for GOARCH in amd64 arm64; do
+        for target_os in linux darwin; do
+          for target_arch in amd64 arm64; do
             # FIPS 140-3: link Go Cryptographic Module CMVP #5247 in approved
             # mode, matching the GoReleaser build used for full releases.
-            CGO_ENABLED=0 GOFIPS140=certified GOOS=$GOOS GOARCH=$GOARCH go build \
+            CGO_ENABLED=0 GOFIPS140=certified GOOS="$target_os" GOARCH="$target_arch" go build \
               -trimpath \
-              -o dist/exporter_${VERSION}_${GOOS}_${GOARCH} \
+              -o "dist/${EXPORTER_NAME}_${VERSION}_${target_os}_${target_arch}" \
               ./cmd/exporter
           done
         done
@@ -132,9 +162,9 @@ jobs:
         # The binaries will appear in the Artifacts section
         # at the bottom of the workflow run summary page, downloadable as a zip.
         name: exporter-binaries-${{ inputs.version }}.zip
-        path: dist/exporter_*
+        path: dist/${{ inputs.exporter-name }}_*
         retention-days: 14
 
     - name: Index CRD documentation
       if: inputs.release_type == 'release'
-      run: curl -sL "https://doc.crds.dev/github.com/${{ github.repository }}@${{ inputs.version }}"
+      run: curl -sL "https://doc.crds.dev/github.com/$GITHUB_REPOSITORY@$VERSION"
