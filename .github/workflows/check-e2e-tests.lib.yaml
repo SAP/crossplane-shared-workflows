@@ -1,6 +1,6 @@
 # Runs e2e tests.
 #
-# Approval is handled in the calling job.
+# PR callers approve the head SHA before preparation.
 #
 # Environment variables/secrets that are needed depend on which repo is
 # running the workflow. The secrets from the other repo will just be set to empty.
@@ -30,14 +30,39 @@ name: E2E Tests
 
 on:
   workflow_call:
+    # Each provider passes the names it uses. Values come from the consuming job's environment.
+    secrets:
+      CIS_CENTRAL_BINDING:
+        required: false
+      BTP_TECHNICAL_USER:
+        required: false
+      CLI_SERVER_URL:
+        required: false
+      GLOBAL_ACCOUNT:
+        required: false
+      TECHNICAL_USER_EMAIL:
+        required: false
+      SECOND_DIRECTORY_ADMIN_EMAIL:
+        required: false
+      IDP_URL:
+        required: false
+      CF_CREDENTIALS:
+        required: false
+      CF_ENVIRONMENT:
+        required: false
     inputs:
       checkout-ref:
-        description: 'the ref for the repo checkout step'
+        description: 'optional ref resolving to the PR head SHA or the trusted workflow commit'
         default: ''
         required: false
         type: string
       skip:
         description: 'skip all jobs (e.g. for doc-only changes); workflow still runs to satisfy branch protection'
+        default: false
+        required: false
+        type: boolean
+      approval-failed:
+        description: 'the caller could not approve a code-changing PR'
         default: false
         required: false
         type: boolean
@@ -71,30 +96,56 @@ env:
 
 jobs:
   prepare-matrix:
-    if: ${{ !inputs.skip }}
+    if: ${{ !inputs.skip && !inputs.approval-failed }}
     runs-on: ubuntu-latest
     outputs:
       test-names: ${{ steps.set-matrix.outputs.test-names }}
-      # Resolve the checkout ref to a fixed commit SHA once, inside the gated job. Downstream jobs
-      # consume this output instead of inputs.checkout-ref, so every checkout provably uses the same
-      # commit the maintainer reviewed at approval - no time-of-check/time-of-use gap (CodeQL #67).
       checkout-sha: ${{ steps.pin-sha.outputs.sha }}
+      go-cache: ${{ steps.trigger.outputs.go-cache }}
     steps:
-      - name: checkout repo
+      - name: Check E2E trigger and cache access
+        id: trigger
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            if (!['pull_request_target', 'workflow_dispatch', 'schedule'].includes(context.eventName)) {
+              core.setFailed('Unsupported E2E trigger');
+              return;
+            }
+            // setup-go saves on a cache miss. Other runs can use it with a read-only cache token.
+            const trustedMain = context.ref === 'refs/heads/main' && context.eventName !== 'pull_request_target';
+            core.setOutput('go-cache', trustedMain || process.env.ACTIONS_CACHE_MODE === 'read');
+
+      - &verify-pr-head
+        name: Verify the approved PR head is still current
+        if: github.event_name == 'pull_request_target'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const expected = context.payload.pull_request;
+            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: expected.number });
+            if (pr.state !== 'open' || pr.head.sha !== expected.head.sha || pr.base.ref !== expected.base.ref) {
+              core.setFailed('PR closed, retargeted, or updated after this run was requested');
+            }
+
+      - name: Checkout provider
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          #use inputs.checkout-ref to be able to call it from a pull_request_target workflow, since there it needs to be github.event.pull_request.merge_commit_sha and not the default
-          ref: ${{ inputs.checkout-ref }}
-          # Opt in to checking out fork PR code under pull_request_target. actions/checkout v7 refuses this by default.
-# Opt in to checking out fork PR code under pull_request_target. actions/checkout v7 refuses this by default.
-# Safe here: the caller's `approve` job (pr-e2e-approval, required_reviewers) must succeed before this workflow's jobs run, so a maintainer inspects the fork diff before it runs with secrets.
+          ref: ${{ inputs.checkout-ref || github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
           allow-unsafe-pr-checkout: true
 
-      - name: Pin resolved checkout SHA
+      - name: Pin the reviewed commit
         id: pin-sha
-        # git rev-parse HEAD is the exact commit checked out above. Emitting it as an output freezes
-        # a single source of truth for all later checkouts.
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          actual=$(git rev-parse HEAD)
+          if [[ "$actual" != "$EXPECTED_SHA" ]]; then
+            echo "::error::Checked out $actual, expected $EXPECTED_SHA"
+            exit 1
+          fi
+          echo "sha=$actual" >> "$GITHUB_OUTPUT"
 
       - name: Set matrix with test names
         id: set-matrix
@@ -102,8 +153,10 @@ jobs:
           echo "test-names=$(find test/e2e -name '*_test.go' | xargs grep -L 'go:build e2e_long' | xargs grep -oh -E 'func (Test[A-Za-z0-9_]+)\(t \*testing\.T\)' | sed 's/func //;s/(t \*testing.T)//' | jq -R . | jq -cs .)" >> $GITHUB_OUTPUT
 
       - name: Print test names
+        env:
+          TEST_NAMES: ${{ steps.set-matrix.outputs.test-names }}
         run: |
-          echo "Test names: ${{ steps.set-matrix.outputs.test-names }}"
+          echo "Test names: $TEST_NAMES"
 
   # Pull and verify the Crossplane chart in a dedicated job so that an upstream
   # CDN blip (charts.crossplane.io 403) does not waste the provider build setup
@@ -118,6 +171,7 @@ jobs:
           # Use the SHA pinned by the gated prepare-matrix job, not inputs.checkout-ref, so this
           # checkout provably matches the reviewed commit. See prepare-matrix.checkout-sha.
           ref: ${{ needs.prepare-matrix.outputs.checkout-sha }}
+          persist-credentials: false
           allow-unsafe-pr-checkout: true
 
       - name: Install Helm
@@ -175,7 +229,7 @@ jobs:
           echo "Crossplane chart SHA256 verified: $ACTUAL"
 
       - name: Save Crossplane chart cache
-        if: success() && steps.crossplane-chart-cache.outputs.cache-hit != 'true'
+        if: success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request_target' && steps.crossplane-chart-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/charts
@@ -203,6 +257,7 @@ jobs:
         with:
           # Use the SHA pinned by the gated prepare-matrix job. See prepare-matrix.checkout-sha.
           ref: ${{ needs.prepare-matrix.outputs.checkout-sha }}
+          persist-credentials: false
           submodules: true
           allow-unsafe-pr-checkout: true
 
@@ -210,6 +265,7 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+          cache: ${{ needs.prepare-matrix.outputs.go-cache == 'true' }}
 
       - name: Restore CLI tools cache (kind, kubectl, crank, btp)
         id: cli-tools-cache
@@ -252,7 +308,7 @@ jobs:
           chmod +x "$BTP"
 
       - name: Save CLI tools cache (kind, kubectl, crank, btp)
-        if: success() && steps.cli-tools-cache.outputs.cache-hit != 'true'
+        if: success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request_target' && steps.cli-tools-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/tools
@@ -314,22 +370,24 @@ jobs:
           # holds the secrets; pinning to the reviewed commit closes any time-of-check/time-of-use
           # gap (CodeQL #67). See prepare-matrix.checkout-sha.
           ref: ${{ needs.prepare-matrix.outputs.checkout-sha }}
+          persist-credentials: false
           submodules: true
           allow-unsafe-pr-checkout: true
 
       - name: Assert checked-out commit matches the reviewed SHA
-        # Belt-and-suspenders: fail before any secret is used if the checkout ever differs from the
-        # commit prepare-matrix pinned at approval.
+        env:
+          EXPECTED_SHA: ${{ needs.prepare-matrix.outputs.checkout-sha }}
         run: |
-          expected='${{ needs.prepare-matrix.outputs.checkout-sha }}'
-          actual="$(git rev-parse HEAD)"
-          if [ "$actual" != "$expected" ]; then
-            echo "::error::checked-out $actual != approved $expected"; exit 1
+          actual=$(git rev-parse HEAD)
+          if [[ "$actual" != "$EXPECTED_SHA" ]]; then
+            echo "::error::checked-out $actual != approved $EXPECTED_SHA"
+            exit 1
           fi
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+          cache: ${{ needs.prepare-matrix.outputs.go-cache == 'true' }}
       - run: go version
 
       - name: Download CLI tools
@@ -402,13 +460,15 @@ jobs:
       - name: Install BTP CLI from tools artifact
         run: sudo cp ".cache/tools/linux_x86_64/btp-${BTP_CLI_VERSION}" /usr/local/bin/btp
 
+      - *verify-pr-head
+
       - name: Run e2e test
         timeout-minutes: 120
         run: |
           set -uo pipefail
           for attempt in 1 2 3; do
             rm -f test-output.log
-            make test-acceptance ACCEPTANCE_DEPLOY=local-deploy-prebuilt BUILD_REGISTRY=${{ env.E2E_BUILD_REGISTRY }} testFilter=${{ matrix.testName }} && exit 0
+            make test-acceptance ACCEPTANCE_DEPLOY=local-deploy-prebuilt BUILD_REGISTRY="$E2E_BUILD_REGISTRY" testFilter="$TEST_NAME" && exit 0
             rc=$?
             grep -qE 'crossplane helm chart repo|upgrade helm repo|install crossplane Helm chart|not a valid chart repository or cannot be reached|failed to pull image' test-output.log 2>/dev/null || exit "$rc"
             echo "::warning::transient setup flake (helm/node-image); retry $attempt/3"
@@ -416,6 +476,7 @@ jobs:
           done
           exit "$rc"
         env:
+          TEST_NAME: ${{ matrix.testName }}
           # secrets list for BTP
           CIS_CENTRAL_BINDING: ${{ secrets.CIS_CENTRAL_BINDING }}
           BTP_TECHNICAL_USER: ${{ secrets.BTP_TECHNICAL_USER }}
@@ -445,31 +506,31 @@ jobs:
     environment:
       name: pr-e2e-no-approval
       deployment: false
-    if: always() && !inputs.skip && needs.prepare-matrix.result == 'success' && needs.prepare-build.result == 'success' # always(): cleanup also runs after the workflow is cancelled, so resources created by e2e-test get removed
+    if: always() && !inputs.skip && !inputs.approval-failed && needs.e2e-test.result != 'skipped' && needs.prepare-matrix.result == 'success' && needs.prepare-build.result == 'success' # always(): cleanup also runs after the workflow is cancelled, so resources created by e2e-test get removed
     steps:
       - name: checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # use github.base_ref to checkout the base branch, since the cleanup should always run on the base branch to make it harder for malicious code execution. Consequently, this will not pick up changes to the cleanup.go file in the PR, but that is accebtable.
-          ref: ${{ github.base_ref }}
+          # For pull_request_target this is the trusted default-branch commit that started the run.
+          ref: ${{ github.sha }}
           submodules: true
+          persist-credentials: false
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+          cache: false
 
-      - name: Download CLI tools
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: e2e-tools
-          path: .cache/tools
+      - name: Install BTP CLI for cleanup
+        if: github.event.repository.name == 'crossplane-provider-btp'
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --cookie "eula_3_2_agreed=tools.hana.ondemand.com/developer-license-3_2.txt" \
+            "https://tools.hana.ondemand.com/additional/btp-cli-linux-amd64-${BTP_CLI_VERSION}.tar.gz" -o "$RUNNER_TEMP/btp.tar.gz"
+          tar -xzOf "$RUNNER_TEMP/btp.tar.gz" linux-amd64/btp > "$RUNNER_TEMP/btp"
+          sudo install -m 755 "$RUNNER_TEMP/btp" /usr/local/bin/btp
 
-      - name: Restore tool executable bits
-        # upload-artifact drops the +x bit
-        run: find .cache/tools -type f -exec chmod +x {} +
-
-      - name: Install BTP CLI from tools artifact
-        run: sudo cp ".cache/tools/linux_x86_64/btp-${BTP_CLI_VERSION}" /usr/local/bin/btp
+      - *verify-pr-head
 
       - name: clean up cluster
         run: |
@@ -493,25 +554,20 @@ jobs:
       - prepare-build
       - e2e-test
     timeout-minutes: 1
-    if: always() && !inputs.skip
+    if: always()
     steps:
+      - name: Fail for failed approval
+        if: inputs.approval-failed
+        run: exit 1
       - name: Fail for failed prepare-matrix job
-        if: |
-          needs.prepare-matrix.result == 'failure' ||
-          needs.prepare-matrix.result == 'cancelled'
+        if: ${{ !inputs.skip && needs.prepare-matrix.result != 'success' }}
         run: exit 1
       - name: Fail for failed prepare-helm-chart job
-        if: |
-          needs.prepare-helm-chart.result == 'failure' ||
-          needs.prepare-helm-chart.result == 'cancelled'
+        if: ${{ !inputs.skip && needs.prepare-helm-chart.result != 'success' }}
         run: exit 1
       - name: Fail for failed prepare-build job
-        if: |
-          needs.prepare-build.result == 'failure' ||
-          needs.prepare-build.result == 'cancelled'
+        if: ${{ !inputs.skip && needs.prepare-build.result != 'success' }}
         run: exit 1
       - name: Fail for failed matrix jobs
-        if: |
-          needs.e2e-test.result == 'failure' ||
-          needs.e2e-test.result == 'cancelled'
+        if: ${{ !inputs.skip && needs.e2e-test.result != 'success' }}
         run: exit 1
