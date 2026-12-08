@@ -8,26 +8,44 @@ on:
         value: ${{ jobs.detect-only-doc-changes.outputs.has-only-doc-changes }}
 
 permissions:
-  contents: read  # contents read also allows PR access
+  pull-requests: read
 
 jobs:
   detect-only-doc-changes:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
-      has-only-doc-changes: ${{ steps.check.outputs.has-only-doc-changes }}
-
+      has-only-doc-changes: ${{ steps.check.outputs.result }}
     steps:
       - id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          FILES=$(gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files --paginate --jq '.[].filename')
-          echo "Changed files:"
-          echo "$FILES"
-          if echo "$FILES" | grep -qvE '\.(md|mdx)$'; then
-            echo "has-only-doc-changes=false" >> "$GITHUB_OUTPUT"
-            echo "PR contains non-doc changes — running full checks"
-          else
-            echo "has-only-doc-changes=true" >> "$GITHUB_OUTPUT"
-            echo "PR contains only doc changes (md/mdx) — skipping non-doc checks"
-          fi
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const expected = context.payload.pull_request;
+            const params = { ...context.repo, pull_number: expected.number };
+            const current = async () => (await github.rest.pulls.get(params)).data;
+            const matchesEvent = pr => pr.state === 'open' &&
+              pr.head.sha === expected.head.sha && pr.base.sha === expected.base.sha;
+
+            const unverified = 'Could not verify the full list of changed files — running full checks';
+            const before = await current();
+            // GitHub's PR files endpoint returns at most 3,000 files.
+            if (!matchesEvent(before) || before.changed_files === 0 || before.changed_files > 3000) {
+              core.info(unverified);
+              return false;
+            }
+            const files = await github.paginate(github.rest.pulls.listFiles, { ...params, per_page: 100 });
+            const after = await current();
+            core.info('Changed files:');
+            for (const { filename } of files) {
+              core.info(JSON.stringify(filename));
+            }
+            if (!matchesEvent(after) || files.length !== after.changed_files) {
+              core.info(unverified);
+              return false;
+            }
+            const isDoc = name => name.endsWith('.md') || name.endsWith('.mdx');
+            const onlyDocs = files.every(file => isDoc(file.filename) && (!file.previous_filename || isDoc(file.previous_filename)));
+            core.info(onlyDocs
+              ? 'PR contains only doc changes (md/mdx) — skipping non-doc checks'
+              : 'PR contains non-doc changes — running full checks');
+            return onlyDocs;
