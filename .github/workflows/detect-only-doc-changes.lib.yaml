@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   detect-only-doc-changes:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
       has-only-doc-changes: ${{ steps.check.outputs.result }}
     steps:

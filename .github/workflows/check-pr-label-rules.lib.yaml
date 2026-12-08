@@ -23,7 +23,7 @@ permissions: {}
 jobs:
   do-not-merge-block:
     if: contains(fromJSON(inputs.labels), 'do-not-merge')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Fail if 'do-not-merge' label is present
         run: |
@@ -32,7 +32,7 @@ jobs:
 
   release-note-missing-block:
     if: ${{ !contains(inputs.labels, '"release-notes/') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Fail if no release-notes label is present
         run: |

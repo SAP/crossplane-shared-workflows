@@ -34,7 +34,7 @@ permissions:
 
 jobs:
   check-trivy-scan:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     env:
       IMAGE_REF: trivy-scan/${{ inputs.image-name }}-amd64
     steps:

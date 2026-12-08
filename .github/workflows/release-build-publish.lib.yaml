@@ -35,7 +35,7 @@ on:
 jobs:
   build-and-publish:
     name: Publish ${{ inputs.release_type }} ${{ inputs.version }} from ${{ github.repository }}@${{ github.ref_name }} (${{ github.sha }}) to ${{ vars.REGISTRY_URL }}/crossplane
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: release
     env:
       VERSION: ${{ inputs.version }}

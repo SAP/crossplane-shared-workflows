@@ -6,7 +6,7 @@ on:
 jobs:
   check-codeql:
     name: Check CodeQL (${{ matrix.language }})
-    runs-on: 'ubuntu-latest'
+    runs-on: 'ubuntu-26.04'
     permissions:
       security-events: write
       packages: read

@@ -97,7 +97,7 @@ env:
 jobs:
   prepare-matrix:
     if: ${{ !inputs.skip && !inputs.approval-failed }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
       test-names: ${{ steps.set-matrix.outputs.test-names }}
       checkout-sha: ${{ steps.pin-sha.outputs.sha }}
@@ -162,7 +162,7 @@ jobs:
   # CDN blip (charts.crossplane.io 403) does not waste the provider build setup
   # and runs in parallel with `prepare-build` for faster wall-clock.
   prepare-helm-chart:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: prepare-matrix
     steps:
       - name: checkout repo
@@ -249,7 +249,7 @@ jobs:
   # "Re-run failed jobs" fails — prepare-build won't re-run, so its artifacts are gone.
   # Use "Re-run all jobs" to rebuild them.
   prepare-build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: prepare-matrix
     steps:
       - name: checkout repo
@@ -353,7 +353,7 @@ jobs:
           if-no-files-found: error
 
   e2e-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [prepare-matrix, prepare-helm-chart, prepare-build] # prepare-helm-chart provides crossplane-chart artifact; prepare-build provides image/xpkg/tools artifacts
     environment:
       name: pr-e2e-no-approval  # approval is on the preceding approval job
@@ -501,7 +501,7 @@ jobs:
           if-no-files-found: warn
 
   cleanup-e2e:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [prepare-matrix, prepare-build, e2e-test]
     environment:
       name: pr-e2e-no-approval
@@ -547,7 +547,7 @@ jobs:
 
   # required for test matrix status reporting. Ignores cleanup-e2e job failure/success.
   e2e-status:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs:
       - prepare-matrix
       - prepare-helm-chart
