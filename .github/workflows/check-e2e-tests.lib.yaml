@@ -101,20 +101,14 @@ jobs:
     outputs:
       test-names: ${{ steps.set-matrix.outputs.test-names }}
       checkout-sha: ${{ steps.pin-sha.outputs.sha }}
-      go-cache: ${{ steps.trigger.outputs.go-cache }}
     steps:
-      - name: Check E2E trigger and cache access
-        id: trigger
+      - name: Check E2E trigger
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             if (!['pull_request_target', 'workflow_dispatch', 'schedule'].includes(context.eventName)) {
               core.setFailed('Unsupported E2E trigger');
-              return;
             }
-            // setup-go saves on a cache miss. Other runs can use it with a read-only cache token.
-            const trustedMain = context.ref === 'refs/heads/main' && context.eventName !== 'pull_request_target';
-            core.setOutput('go-cache', trustedMain || process.env.ACTIONS_CACHE_MODE === 'read');
 
       - &verify-pr-head
         name: Verify the approved PR head is still current
@@ -229,7 +223,7 @@ jobs:
           echo "Crossplane chart SHA256 verified: $ACTUAL"
 
       - name: Save Crossplane chart cache
-        if: success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request_target' && steps.crossplane-chart-cache.outputs.cache-hit != 'true'
+        if: success() && steps.crossplane-chart-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/charts
@@ -265,7 +259,6 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-          cache: ${{ needs.prepare-matrix.outputs.go-cache == 'true' }}
 
       - name: Restore CLI tools cache (kind, kubectl, crank, btp)
         id: cli-tools-cache
@@ -308,7 +301,7 @@ jobs:
           chmod +x "$BTP"
 
       - name: Save CLI tools cache (kind, kubectl, crank, btp)
-        if: success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request_target' && steps.cli-tools-cache.outputs.cache-hit != 'true'
+        if: success() && steps.cli-tools-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/tools
@@ -387,7 +380,6 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-          cache: ${{ needs.prepare-matrix.outputs.go-cache == 'true' }}
       - run: go version
 
       - name: Download CLI tools
