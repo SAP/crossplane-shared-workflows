@@ -23,10 +23,6 @@ on:
         description: 'semver version to build e.g. v0.0.0'
         type: string
         required: true
-      exporter-name:
-        description: 'basename prefix for release-candidate exporter binaries'
-        type: string
-        default: exporter
       release_type:
         description: '"release" or "release_candidate"'
         type: string
@@ -40,7 +36,6 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
       RELEASE_TYPE: ${{ inputs.release_type }}
-      EXPORTER_NAME: ${{ inputs.exporter-name }}
     steps:
     - name: Validate release request
       shell: bash
@@ -58,10 +53,6 @@ jobs:
         fi
         if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
           echo "::error::Expected a version such as v1.2.3"
-          exit 1
-        fi
-        if [[ ! "$EXPORTER_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]; then
-          echo "::error::Expected a filename prefix for the exporter binaries"
           exit 1
         fi
         echo "Building $VERSION ($RELEASE_TYPE)"
@@ -90,7 +81,6 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
-        ref: ${{ github.sha }}
         submodules: true
 
     - name: Fetch History
@@ -150,7 +140,7 @@ jobs:
             # mode, matching the GoReleaser build used for full releases.
             CGO_ENABLED=0 GOFIPS140=certified GOOS="$target_os" GOARCH="$target_arch" go build \
               -trimpath \
-              -o "dist/${EXPORTER_NAME}_${VERSION}_${target_os}_${target_arch}" \
+              -o "dist/exporter_${VERSION}_${target_os}_${target_arch}" \
               ./cmd/exporter
           done
         done
@@ -162,7 +152,7 @@ jobs:
         # The binaries will appear in the Artifacts section
         # at the bottom of the workflow run summary page, downloadable as a zip.
         name: exporter-binaries-${{ inputs.version }}.zip
-        path: dist/${{ inputs.exporter-name }}_*
+        path: dist/exporter_*
         retention-days: 14
 
     - name: Index CRD documentation
