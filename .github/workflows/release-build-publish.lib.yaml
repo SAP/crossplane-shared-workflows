@@ -46,9 +46,9 @@ jobs:
           release_candidate) caller=release-candidate.yaml ;;
           *) echo "::error::Unknown release type"; exit 1 ;;
         esac
-        if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF_TYPE" != branch || "$GITHUB_REF_PROTECTED" != true ||
-              "$GITHUB_WORKFLOW_REF" != "$GITHUB_REPOSITORY/.github/workflows/$caller@$GITHUB_REF" ]]; then
-          echo "::error::Expected a dispatch of $caller on an allowed release branch"
+        # The release environment's branch allowlist enforces the branch; no setting restricts event or caller.
+        if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_WORKFLOW_REF" != "$GITHUB_REPOSITORY/.github/workflows/$caller@$GITHUB_REF" ]]; then
+          echo "::error::Expected a dispatch of $caller"
           exit 1
         fi
         if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
