@@ -8,26 +8,23 @@ on:
         value: ${{ jobs.detect-only-doc-changes.outputs.has-only-doc-changes }}
 
 permissions:
-  contents: read  # contents read also allows PR access
+  pull-requests: read
 
 jobs:
   detect-only-doc-changes:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
       has-only-doc-changes: ${{ steps.check.outputs.has-only-doc-changes }}
-
     steps:
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
+          PR: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
         run: |
-          FILES=$(gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files --paginate --jq '.[].filename')
-          echo "Changed files:"
-          echo "$FILES"
-          if echo "$FILES" | grep -qvE '\.(md|mdx)$'; then
-            echo "has-only-doc-changes=false" >> "$GITHUB_OUTPUT"
-            echo "PR contains non-doc changes — running full checks"
-          else
-            echo "has-only-doc-changes=true" >> "$GITHUB_OUTPUT"
-            echo "PR contains only doc changes (md/mdx) — skipping non-doc checks"
-          fi
+          n=$(gh api "$PR" --jq .changed_files)
+          # Include both paths of a rename so foo.go -> foo.md is not docs-only.
+          files=$(gh api "$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
+          echo "$files"
+          # The files API caps at 3000 entries; beyond that the list may be incomplete.
+          if (( n == 0 || n > 3000 )) || grep -qvE '\.mdx?$' <<<"$files"; then r=false; else r=true; fi
+          echo "has-only-doc-changes=$r" >> "$GITHUB_OUTPUT"
