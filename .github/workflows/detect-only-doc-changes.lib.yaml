@@ -14,38 +14,17 @@ jobs:
   detect-only-doc-changes:
     runs-on: ubuntu-26.04
     outputs:
-      has-only-doc-changes: ${{ steps.check.outputs.result }}
+      has-only-doc-changes: ${{ steps.check.outputs.has-only-doc-changes }}
     steps:
       - id: check
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const expected = context.payload.pull_request;
-            const params = { ...context.repo, pull_number: expected.number };
-            const current = async () => (await github.rest.pulls.get(params)).data;
-            const matchesEvent = pr => pr.state === 'open' &&
-              pr.head.sha === expected.head.sha && pr.base.sha === expected.base.sha;
-
-            const unverified = 'Could not verify the full list of changed files — running full checks';
-            const before = await current();
-            // GitHub's PR files endpoint returns at most 3,000 files.
-            if (!matchesEvent(before) || before.changed_files === 0 || before.changed_files > 3000) {
-              core.info(unverified);
-              return false;
-            }
-            const files = await github.paginate(github.rest.pulls.listFiles, { ...params, per_page: 100 });
-            const after = await current();
-            core.info('Changed files:');
-            for (const { filename } of files) {
-              core.info(JSON.stringify(filename));
-            }
-            if (!matchesEvent(after) || files.length !== after.changed_files) {
-              core.info(unverified);
-              return false;
-            }
-            const isDoc = name => name.endsWith('.md') || name.endsWith('.mdx');
-            const onlyDocs = files.every(file => isDoc(file.filename) && (!file.previous_filename || isDoc(file.previous_filename)));
-            core.info(onlyDocs
-              ? 'PR contains only doc changes (md/mdx) — skipping non-doc checks'
-              : 'PR contains non-doc changes — running full checks');
-            return onlyDocs;
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+        run: |
+          n=$(gh api "$PR" --jq .changed_files)
+          # Include both paths of a rename so foo.go -> foo.md is not docs-only.
+          files=$(gh api "$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
+          echo "$files"
+          # The files API caps at 3000 entries; beyond that the list may be incomplete.
+          if (( n == 0 || n > 3000 )) || grep -qvE '\.mdx?$' <<<"$files"; then r=false; else r=true; fi
+          echo "has-only-doc-changes=$r" >> "$GITHUB_OUTPUT"
