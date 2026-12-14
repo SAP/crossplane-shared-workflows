@@ -1,3 +1,1 @@
-/.github/CODEOWNERS @SAP/crossplane-shared-workflows-admin
-/.github/workflows/ @SAP/crossplane-shared-workflows-admin
-/.github/actions/ @SAP/crossplane-shared-workflows-admin
+/.github/ @SAP/crossplane-shared-workflows-admin
