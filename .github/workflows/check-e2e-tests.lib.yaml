@@ -45,6 +45,27 @@ on:
         default: ''
         required: false
         type: string
+    # Superset for all providers; each caller passes only its own by name (no secrets: inherit).
+    # Values come from the e2e jobs' environment; a secret not passed resolves to empty.
+    secrets:
+      CIS_CENTRAL_BINDING:
+        required: false
+      BTP_TECHNICAL_USER:
+        required: false
+      CLI_SERVER_URL:
+        required: false
+      GLOBAL_ACCOUNT:
+        required: false
+      TECHNICAL_USER_EMAIL:
+        required: false
+      SECOND_DIRECTORY_ADMIN_EMAIL:
+        required: false
+      IDP_URL:
+        required: false
+      CF_CREDENTIALS:
+        required: false
+      CF_ENVIRONMENT:
+        required: false
 
 permissions:
   contents: read
