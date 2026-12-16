@@ -1,1 +1,3 @@
-/.github/ @SAP/crossplane-shared-workflows-admin
+# Named users, not @SAP/crossplane-shared-workflows-admin: code owners need Write, and the admin
+# team has admin-ondemand only. Keep in sync with that team's members.
+/.github/ @dwlou @n-losse @sdischer-sap @xdj2e9
